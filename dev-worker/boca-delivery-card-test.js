@@ -490,8 +490,13 @@ async function createCardPayment(request, env) {
   } catch (error) {
     const failed = await getDocSnapshot(env, "orders", orderId).catch(() => null);
     if (failed && failed.data.cardAttemptId === attemptId) {
+      const safeError = String(error?.message || "Falha desconhecida")
+        .replace(/Bearer\\s+[A-Za-z0-9._-]+/gi, "Bearer [redacted]")
+        .replace(/[A-Za-z0-9_-]{80,}/g, "[redacted]")
+        .slice(0, 500);
       await patchDocIfUnchanged(env, "orders", orderId, failed.updateTime, {
-        cardStatus: "review_required", cardErrorAt: new Date().toISOString()
+        cardStatus: "review_required", cardErrorAt: new Date().toISOString(),
+        cardErrorMessage: safeError
       }).catch(() => false);
     }
     console.error("createCardPayment failed", orderId, error);
