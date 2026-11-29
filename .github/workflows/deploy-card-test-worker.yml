@@ -19,7 +19,7 @@ jobs:
 
       - name: Verify target configuration
         run: |
-          node -e "const c=require('./wrangler.card-test.jsonc'); if(c.name !== 'boca-delivery-card-test') process.exit(1); console.log('Target verified:', c.name)"
+          node -e "const fs=require('fs');const c=JSON.parse(fs.readFileSync('./wrangler.card-test.jsonc','utf8'));if(c.name!=='boca-delivery-card-test')process.exit(1);console.log('Target verified:',c.name)"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
