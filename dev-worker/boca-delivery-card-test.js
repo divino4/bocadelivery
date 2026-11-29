@@ -491,7 +491,7 @@ async function createCardPayment(request, env) {
     const failed = await getDocSnapshot(env, "orders", orderId).catch(() => null);
     if (failed && failed.data.cardAttemptId === attemptId) {
       const safeError = String(error?.message || "Falha desconhecida")
-        .replace(/Bearer\\s+[A-Za-z0-9._-]+/gi, "Bearer [redacted]")
+        .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [redacted]")
         .replace(/[A-Za-z0-9_-]{80,}/g, "[redacted]")
         .slice(0, 500);
       await patchDocIfUnchanged(env, "orders", orderId, failed.updateTime, {
