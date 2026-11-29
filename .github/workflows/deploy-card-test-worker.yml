@@ -1,0 +1,41 @@
+name: Deploy Boca Delivery Card Test Worker
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-card-test:
+    if: ${{ github.ref == 'refs/heads/development/card-worker-hardening-review-2026-11-26' }}
+    runs-on: ubuntu-latest
+    environment: card-test
+    steps:
+      - name: Checkout isolated card-test branch
+        uses: actions/checkout@v4
+        with:
+          ref: development/card-worker-hardening-review-2026-11-26
+
+      - name: Verify target configuration
+        run: |
+          node -e "const c=require('./wrangler.card-test.jsonc'); if(c.name !== 'boca-delivery-card-test') process.exit(1); console.log('Target verified:', c.name)"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Wrangler
+        run: npm install
+
+      - name: Deploy ONLY card-test Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "Cloudflare GitHub secrets are missing."
+            exit 1
+          fi
+          npx wrangler deploy --config wrangler.card-test.jsonc
