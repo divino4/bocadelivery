@@ -302,6 +302,14 @@ async function calculateOrder(env, order) {
   if (totalCents <= 0) throw new Error("O total do pedido precisa ser maior que zero.");
   return { itens: verifiedItems, subtotal: subtotalCents / 100, desconto: discountCents / 100, taxa: deliveryCents / 100, total: totalCents / 100 };
 }
+function safeMpDiagnostic(value) {
+  return String(value || "")
+    .replace(/Bearer\\s+\\S+/gi, "Bearer [redacted]")
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/gi, "[email redacted]")
+    .replace(/\\b\\d{11,14}\\b/g, "[document redacted]")
+    .replace(/[A-Za-z0-9_-]{40,}/g, "[value redacted]")
+    .slice(0, 240);
+}
 async function mpRequest(env, path, options = {}, accessToken = env.MP_ACCESS_TOKEN_TEST) {
   if (!accessToken) throw new Error("Credencial Mercado Pago não configurada para este ambiente.");
   const response = await fetch(MP_API + path, {
@@ -310,8 +318,20 @@ async function mpRequest(env, path, options = {}, accessToken = env.MP_ACCESS_TO
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
-    console.error("Mercado Pago API error", response.status, body);
-    throw new Error("Mercado Pago retornou HTTP " + response.status + ".");
+    const diagnostic = {
+      status: response.status,
+      requestId: response.headers.get("x-request-id") || undefined,
+      error: safeMpDiagnostic(body.error),
+      message: safeMpDiagnostic(body.message),
+      causes: Array.isArray(body.cause) ? body.cause.slice(0, 5).map(item => ({
+        code: safeMpDiagnostic(item?.code),
+        description: safeMpDiagnostic(item?.description)
+      })) : []
+    };
+    console.error("Mercado Pago API error", diagnostic);
+    const detail = [diagnostic.error, diagnostic.message, ...diagnostic.causes.map(x => x.code || x.description)]
+      .filter(Boolean).join(" | ").slice(0, 400);
+    throw new Error("Mercado Pago retornou HTTP " + response.status + (detail ? ": " + detail : "."));
   }
   return body;
 }
@@ -499,7 +519,10 @@ async function createCardPayment(request, env) {
         cardErrorMessage: safeError
       }).catch(() => false);
     }
-    console.error("createCardPayment failed", orderId, error);
+    console.error("createCardPayment failed", {
+      orderId,
+      error: safeMpDiagnostic(error?.message || error)
+    });
     return json({ error: "Não foi possível confirmar o envio do cartão. Não tente pagar novamente; a loja precisa verificar a tentativa." }, 502);
   }
 }
