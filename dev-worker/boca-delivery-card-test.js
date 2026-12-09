@@ -304,9 +304,9 @@ async function calculateOrder(env, order) {
 }
 function safeMpDiagnostic(value) {
   return String(value || "")
-    .replace(/Bearer\\s+\\S+/gi, "Bearer [redacted]")
-    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/gi, "[email redacted]")
-    .replace(/\\b\\d{11,14}\\b/g, "[document redacted]")
+    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[email redacted]")
+    .replace(/\b\d{11,14}\b/g, "[document redacted]")
     .replace(/[A-Za-z0-9_-]{40,}/g, "[value redacted]")
     .slice(0, 240);
 }
