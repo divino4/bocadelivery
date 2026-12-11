@@ -597,6 +597,11 @@ async function applyCheckoutOrderStatus(env, orderId, order, updateTime, mpOrder
       checkoutOrderId: String(mpOrder.id), paymentId: String(firstCardPayment.id || ""),
       amount: Number(mpOrder.total_paid_amount), actor: "mercado_pago_" + actor, ts: now
     });
+  } else if (["refunded", "canceled", "expired", "failed", "charged_back"].includes(String(mpOrder.status || ""))) {
+    patch.pago = false;
+    if (mpOrder.status === "refunded" || mpOrder.status === "charged_back") {
+      patch.cardReversedAt = now;
+    }
   }
   const saved = await patchDocIfUnchanged(env, "orders", orderId, updateTime, patch);
   if (!saved) {
