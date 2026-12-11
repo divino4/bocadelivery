@@ -434,98 +434,105 @@ async function createPix(request, env) {
   }
 }
 async function createCardPayment(request, env) {
-  const input = await request.json();
+  const input = await request.json().catch(() => ({}));
   const orderId = String(input.orderId || "").trim();
-  const token = String(input.token || "");
-  const paymentMethodId = String(input.payment_method_id || "").trim();
-  const paymentTypeId = String(input.payment_type_id || "").trim();
   const email = String(input.email || "").trim().toLowerCase();
-  const installments = Number(input.installments);
-  const issuerId = input.issuer_id == null ? undefined : Number(input.issuer_id);
-  const identificationType = String(input.identification?.type || "");
-  const identificationNumber = String(input.identification?.number || "").replace(/\D/g, "");
   if (!/^[A-Za-z0-9_-]{5,80}$/.test(orderId)) return json({ error: "Identificador do pedido inválido." }, 400);
-  if (!token || token.length > 2000 || !paymentMethodId || paymentMethodId.length > 80) return json({ error: "Dados do cartão incompletos." }, 400);
-  if (!["credit_card", "debit_card"].includes(paymentTypeId)) return json({ error: "Tipo de cartão não permitido." }, 400);
-  if (!Number.isInteger(installments) || installments < 1 || installments > (paymentTypeId === "credit_card" ? 6 : 1)) return json({ error: "Parcelamento inválido." }, 400);
-  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: "Informe um e-mail válido." }, 400);
-  if (!["CPF", "CNPJ"].includes(identificationType) || !/^\d{11}$|^\d{14}$/.test(identificationNumber)) return json({ error: "Informe um CPF ou CNPJ válido." }, 400);
-  if (!env.MP_ACCESS_TOKEN_TEST) return json({ error: "Credencial de teste do Mercado Pago ainda não configurada no servidor." }, 503);
+  if (email.length > 254 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) return json({ error: "Informe um e-mail válido." }, 400);
+  if (!env.MP_ACCESS_TOKEN_TEST) return json({ error: "Credencial de teste do Mercado Pago não configurada." }, 503);
   const identity = await verifyFirebaseIdToken(request, env);
   if (!identity) return json({ error: "Autenticação necessária. Atualize sua sessão e tente novamente." }, 401);
+
   const order = await getDoc(env, "orders", orderId);
   if (!order) return json({ error: "Pedido não encontrado." }, 404);
   if (String(order.ownerUid || "") !== identity.uid) return json({ error: "Este pedido não pertence à conta autenticada." }, 403);
   if (order.pag !== "Cartão online") return json({ error: "Este pedido não foi feito com cartão online." }, 400);
   if (order.pago === true) return json({ paid: true });
   if (["cancelado", "entregue"].includes(order.status)) return json({ error: "Este pedido não aceita mais pagamento." }, 400);
-  if (order.cardAttemptId || order.cardPaymentId) return json({ error: "Já existe uma tentativa de cartão para este pedido. A loja deverá verificar o status antes de uma nova cobrança." }, 409);
+
+  // Uma URL já criada pode ser reutilizada pelo mesmo pedido; nunca criar outra order.
+  if (order.cardCheckoutOrderId && order.cardCheckoutUrl && order.cardAttemptId) {
+    return json({ checkoutUrl: order.cardCheckoutUrl, status: order.cardStatus || "created", reused: true });
+  }
+  if (order.cardAttemptId || order.cardCheckoutOrderId) {
+    return json({ error: "Já existe uma tentativa de pagamento em processamento. Aguarde ou peça à loja para verificar." }, 409);
+  }
+
   const verified = await calculateOrder(env, order);
-  if (cents(order.total) !== cents(verified.total)) return json({ error: "O total do pedido mudou após a criação. Atualize o pedido antes de pagar com cartão." }, 409);
+  if (cents(order.total) !== cents(verified.total)) return json({ error: "O total do pedido mudou após a criação. Atualize o pedido antes de pagar." }, 409);
   const latest = await getDocSnapshot(env, "orders", orderId);
   if (!latest || String(latest.data.ownerUid || "") !== identity.uid) return json({ error: "Pedido não encontrado para esta conta." }, 404);
   if (latest.data.pago === true) return json({ paid: true });
-  if (latest.data.cardAttemptId || latest.data.cardPaymentId) return json({ error: "Já existe uma tentativa de cartão para este pedido." }, 409);
+  if (latest.data.cardAttemptId || latest.data.cardCheckoutOrderId) return json({ error: "Já existe uma tentativa de pagamento para este pedido." }, 409);
+
   const attemptId = crypto.randomUUID();
   const claimed = await patchDocIfUnchanged(env, "orders", orderId, latest.updateTime, {
     subtotal: verified.subtotal, desconto: verified.desconto, taxa: verified.taxa,
     total: verified.total, itens: verified.itens, cardAttemptId: attemptId,
-    cardStatus: "creating", cardPaymentType: paymentTypeId,
-    cardInstallments: installments, cardCreatingAt: new Date().toISOString()
+    cardStatus: "creating", cardEmail: email, cardCreatingAt: new Date().toISOString(),
+    cardProvider: "checkout_pro_orders"
   });
   if (!claimed) return json({ error: "O pedido foi atualizado por outra solicitação. Tente novamente." }, 409);
+
   try {
-    const payment = await mpRequest(env, "/v1/payments", {
+    const mpOrder = await mpRequest(env, "/v1/orders", {
       method: "POST",
       headers: { "X-Idempotency-Key": attemptId },
       body: JSON.stringify({
-        transaction_amount: verified.total,
-        token, description: "Pedido " + orderId + " - Boca Delivery",
-        installments, payment_method_id: paymentMethodId,
-        ...(Number.isInteger(issuerId) ? { issuer_id: issuerId } : {}),
-        payer: { email, identification: { type: identificationType, number: identificationNumber } },
+        type: "online",
+        processing_mode: "manual",
+        capture_mode: "automatic_async",
+        total_amount: verified.total.toFixed(2),
         external_reference: orderId,
-        notification_url: new URL("/webhook?environment=test", request.url).toString(),
-        metadata: { order_id: orderId, card_attempt_id: attemptId, environment: "test" }
+        description: "Pedido " + orderId + " - Boca Delivery",
+        payer: { email },
+        items: [{
+          title: "Pedido Boca Delivery " + orderId,
+          quantity: 1,
+          unit_price: verified.total.toFixed(2)
+        }],
+        config: {
+          payment_method: {
+            not_allowed_types: ["pix", "ticket", "bank_transfer", "account_money", "wallet", "prepaid_card"],
+            max_installments: 6
+          }
+        }
       })
     }, env.MP_ACCESS_TOKEN_TEST);
-    if (!payment.id || !payment.status) throw new Error("Mercado Pago não retornou o status do pagamento.");
-    const afterPayment = await getDocSnapshot(env, "orders", orderId);
-    if (!afterPayment || afterPayment.data.cardAttemptId !== attemptId) {
-      return json({ error: "O pagamento foi enviado, mas o pedido mudou durante o processamento. A loja deverá verificar." }, 409);
+
+    const checkoutUrl = String(mpOrder.checkout_url || "");
+    let parsedCheckoutUrl;
+    try { parsedCheckoutUrl = new URL(checkoutUrl); } catch (_) {}
+    if (!mpOrder.id || !parsedCheckoutUrl || parsedCheckoutUrl.protocol !== "https:" ||
+        !["www.mercadopago.com.br", "mercadopago.com.br"].includes(parsedCheckoutUrl.hostname)) {
+      throw new Error("Mercado Pago não retornou uma URL de checkout válida.");
     }
-    const saved = await patchDocIfUnchanged(env, "orders", orderId, afterPayment.updateTime, {
-      cardPaymentId: String(payment.id),
-      cardStatus: String(payment.payment_type_id || "") === paymentTypeId ? String(payment.status) : "review_required",
-      cardStatusDetail: String(payment.status_detail || ""),
-      cardPaymentType: String(payment.payment_type_id || ""),
-      cardPaymentMethod: paymentMethodId, cardInstallments: installments,
+    const afterCreate = await getDocSnapshot(env, "orders", orderId);
+    if (!afterCreate || afterCreate.data.cardAttemptId !== attemptId) {
+      return json({ error: "O checkout foi criado, mas o pedido mudou durante o processamento. A loja deverá verificar." }, 409);
+    }
+    const saved = await patchDocIfUnchanged(env, "orders", orderId, afterCreate.updateTime, {
+      cardCheckoutOrderId: String(mpOrder.id),
+      cardCheckoutUrl: checkoutUrl,
+      cardStatus: String(mpOrder.status || "created"),
+      cardStatusDetail: String(mpOrder.status_detail || "created"),
       cardUpdatedAt: new Date().toISOString()
     });
-    if (!saved) return json({ error: "O pagamento foi enviado, mas não foi possível atualizar o pedido. A loja deverá verificar." }, 409);
-    if (String(payment.payment_type_id || "") !== paymentTypeId) {
-      return json({ paymentId: String(payment.id), status: "review_required", error: "O Mercado Pago retornou um tipo de cartão diferente do selecionado. A loja deverá verificar antes de qualquer nova tentativa." }, 409);
-    }
-    return json({ paymentId: String(payment.id), status: String(payment.status), statusDetail: String(payment.status_detail || "") });
+    if (!saved) return json({ error: "O checkout foi criado, mas não foi possível atualizar o pedido. A loja deverá verificar." }, 409);
+    return json({ checkoutUrl, checkoutOrderId: String(mpOrder.id), status: String(mpOrder.status || "created") });
   } catch (error) {
     const failed = await getDocSnapshot(env, "orders", orderId).catch(() => null);
-    if (failed && failed.data.cardAttemptId === attemptId) {
-      const safeError = String(error?.message || "Falha desconhecida")
-        .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [redacted]")
-        .replace(/[A-Za-z0-9_-]{80,}/g, "[redacted]")
-        .slice(0, 500);
+    if (failed && failed.data.cardAttemptId === attemptId && !failed.data.cardCheckoutOrderId) {
       await patchDocIfUnchanged(env, "orders", orderId, failed.updateTime, {
         cardStatus: "review_required", cardErrorAt: new Date().toISOString(),
-        cardErrorMessage: safeError
+        cardErrorMessage: safeMpDiagnostic(error?.message || error)
       }).catch(() => false);
     }
-    console.error("createCardPayment failed", {
-      orderId,
-      error: safeMpDiagnostic(error?.message || error)
-    });
-    return json({ error: "Não foi possível confirmar o envio do cartão. Não tente pagar novamente; a loja precisa verificar a tentativa." }, 502);
+    console.error("createCardPayment failed", { orderId, error: safeMpDiagnostic(error?.message || error) });
+    return json({ error: "Não foi possível iniciar o checkout. Não tente criar outro pedido para o mesmo pagamento; a loja precisa verificar a tentativa." }, 502);
   }
 }
+
 async function checkCardPayment(request, env) {
   const input = await request.json().catch(() => ({}));
   const orderId = String(input.orderId || "").trim();
@@ -537,48 +544,67 @@ async function checkCardPayment(request, env) {
   if (!snapshot) return json({ error: "Pedido não encontrado." }, 404);
   const order = snapshot.data;
   if (String(order.ownerUid || "") !== identity.uid) return json({ error: "Este pedido não pertence à conta autenticada." }, 403);
-  if (order.pag !== "Cartão online" || !order.cardPaymentId || !order.cardAttemptId) return json({ error: "Não há tentativa de cartão consultável neste pedido." }, 409);
-  if (order.pago === true) return json({ paid: true, status: "approved" });
-  const payment = await mpRequest(env, "/v1/payments/" + encodeURIComponent(String(order.cardPaymentId)), { method: "GET" }, env.MP_ACCESS_TOKEN_TEST);
-  const paymentId = String(payment.id || "");
-  const attemptId = String(payment.metadata?.card_attempt_id || "");
-  const paymentOrderId = String(payment.external_reference || "");
-  const metadataOrderId = String(payment.metadata?.order_id || "");
-  const actualType = String(payment.payment_type_id || "");
-  const expectedType = String(order.cardPaymentType || "");
-  if (!paymentId || paymentId !== String(order.cardPaymentId) ||
-      paymentOrderId !== orderId || metadataOrderId !== orderId ||
-      attemptId !== String(order.cardAttemptId) || payment.currency_id !== "BRL" ||
-      cents(payment.transaction_amount) !== cents(order.total) ||
-      !["credit_card", "debit_card"].includes(actualType) || actualType !== expectedType) {
-    return json({ error: "Os dados retornados pelo Mercado Pago não correspondem à tentativa registrada. A loja deverá verificar." }, 409);
+  if (order.pag !== "Cartão online" || !order.cardCheckoutOrderId || !order.cardAttemptId) return json({ error: "Não há checkout de cartão consultável neste pedido." }, 409);
+  if (order.pago === true) return json({ paid: true, status: "processed" });
+
+  const mpOrder = await mpRequest(env, "/v1/orders/" + encodeURIComponent(String(order.cardCheckoutOrderId)), { method: "GET" }, env.MP_ACCESS_TOKEN_TEST);
+  const result = await applyCheckoutOrderStatus(env, orderId, order, snapshot.updateTime, mpOrder, "api_verification");
+  return json(result);
+}
+
+async function applyCheckoutOrderStatus(env, orderId, order, updateTime, mpOrder, actor) {
+  const payments = Array.isArray(mpOrder.transactions?.payments) ? mpOrder.transactions.payments : [];
+  const cardPayments = payments.filter(p =>
+    ["credit_card", "debit_card"].includes(String(p.payment_method?.type || "")) &&
+    p.status === "processed" && p.status_detail === "accredited"
+  );
+  const paidCardCents = cardPayments.reduce((sum, p) => sum + cents(p.paid_amount ?? p.amount ?? 0), 0);
+  const expectedCents = cents(order.total);
+  const currency = String(mpOrder.currency_id || mpOrder.currency || "");
+  const validReference = String(mpOrder.external_reference || "") === orderId;
+  const validOrder = String(mpOrder.id || "") === String(order.cardCheckoutOrderId || "");
+  const approved = validReference && validOrder && mpOrder.type === "online" &&
+    currency === "BRL" && mpOrder.status === "processed" &&
+    mpOrder.status_detail === "accredited" &&
+    cents(mpOrder.total_amount) === expectedCents &&
+    cents(mpOrder.total_paid_amount) >= expectedCents &&
+    paidCardCents >= expectedCents;
+
+  if (!validReference || !validOrder || currency !== "BRL" ||
+      cents(mpOrder.total_amount) !== expectedCents) {
+    console.error("Checkout Pro order mismatch", { orderId, providerOrderId: safeMpDiagnostic(mpOrder.id), status: mpOrder.status });
+    return { paid: false, status: "review_required" };
   }
+
   const now = new Date().toISOString();
+  const firstCardPayment = cardPayments[0] || null;
   const patch = {
-    cardStatus: String(payment.status || "pending"),
-    cardStatusDetail: String(payment.status_detail || ""),
-    cardPaymentId: paymentId,
+    cardStatus: String(mpOrder.status || "processing"),
+    cardStatusDetail: String(mpOrder.status_detail || ""),
     cardUpdatedAt: now
   };
-  if (payment.status === "approved") {
+  if (firstCardPayment) {
+    patch.cardPaymentId = String(firstCardPayment.id || "");
+    patch.cardPaymentMethod = String(firstCardPayment.payment_method?.id || "");
+    patch.cardPaymentType = String(firstCardPayment.payment_method?.type || "");
+    patch.cardInstallments = Number(firstCardPayment.payment_method?.installments || 1);
+  }
+  if (approved && order.pago !== true) {
     patch.pago = true;
     patch.cardApprovedAt = now;
-  }
-  // Registra a auditoria antes de marcar o pedido como pago. Se a gravação da
-  // auditoria falhar, o pedido permanece não pago e a consulta pode ser repetida.
-  if (payment.status === "approved") {
-    await createOrPatchDoc(env, "audit", "mp_card_" + paymentId, {
-      orderId, action: "mercado_pago_cartao_aprovado", paymentId,
-      amount: Number(payment.transaction_amount), actor: "mercado_pago_api_verification", ts: now
+    await createOrPatchDoc(env, "audit", "mp_checkout_" + String(mpOrder.id), {
+      orderId, action: "mercado_pago_checkout_pro_cartao_aprovado",
+      checkoutOrderId: String(mpOrder.id), paymentId: String(firstCardPayment.id || ""),
+      amount: Number(mpOrder.total_paid_amount), actor: "mercado_pago_" + actor, ts: now
     });
   }
-  const saved = await patchDocIfUnchanged(env, "orders", orderId, snapshot.updateTime, patch);
+  const saved = await patchDocIfUnchanged(env, "orders", orderId, updateTime, patch);
   if (!saved) {
     const latest = await getDoc(env, "orders", orderId);
-    if (latest?.pago === true) return json({ paid: true, status: "approved" });
-    return json({ error: "O pedido mudou durante a consulta. Atualize o acompanhamento." }, 409);
+    if (latest?.pago === true) return { paid: true, status: "processed" };
+    return { paid: false, status: "updated_elsewhere" };
   }
-  return json({ paid: payment.status === "approved", status: String(payment.status || "pending"), statusDetail: String(payment.status_detail || "") });
+  return { paid: approved, status: String(mpOrder.status || "processing"), statusDetail: String(mpOrder.status_detail || "") };
 }
 async function validWebhookSignature(request, dataId, secret) {
   const signature = request.headers.get("x-signature") || "";
@@ -592,46 +618,40 @@ async function validWebhookSignature(request, dataId, secret) {
   return expected.length === parts.v1.length && expected === parts.v1;
 }
 async function webhook(request, env) {
-  if (!["POST", "GET"].includes(request.method)) return new Response("Method not allowed", { status: 405 });
+  if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
   const url = new URL(request.url);
-  let body = {};
-  if (request.method === "POST") body = await request.clone().json().catch(() => ({}));
+  const body = await request.clone().json().catch(() => ({}));
   const dataId = String(url.searchParams.get("data.id") || body.data?.id || "").trim();
   const type = String(url.searchParams.get("type") || body.type || "");
-  if (type && type !== "payment") return new Response("ignored", { status: 200 });
-  const isTestEnvironment = url.searchParams.get("environment") === "test";
-  if (!isTestEnvironment) return new Response("Not found", { status: 404 });
-  if (!await validWebhookSignature(request, dataId, env.MP_WEBHOOK_SECRET_TEST)) return new Response("Invalid signature", { status: 401 });
+  if (url.searchParams.get("environment") !== "test") return new Response("Not found", { status: 404 });
+  if (!dataId || !await validWebhookSignature(request, dataId, env.MP_WEBHOOK_SECRET_TEST)) {
+    return new Response("Invalid signature", { status: 401 });
+  }
   try {
-    const payment = await mpRequest(env, "/v1/payments/" + encodeURIComponent(dataId), { method: "GET" }, env.MP_ACCESS_TOKEN_TEST);
-    const orderId = String(payment.external_reference || "");
-    const metadataOrderId = String(payment.metadata?.order_id || "");
-    if (!orderId || metadataOrderId !== orderId || payment.currency_id !== "BRL") return new Response("ignored", { status: 200 });
-    const order = await getDoc(env, "orders", orderId);
-    if (!order) return new Response("ok", { status: 200 });
-    const now = new Date().toISOString();
-    if (isTestEnvironment) {
-      const attemptId = String(payment.metadata?.card_attempt_id || "");
-      const actualType = String(payment.payment_type_id || "");
-      const validType = ["credit_card", "debit_card"].includes(actualType) && actualType === String(order.cardPaymentType || "");
-      if (order.pag !== "Cartão online" || !attemptId || order.cardAttemptId !== attemptId ||
-          !validType || String(order.cardPaymentId || payment.id) !== String(payment.id) ||
-          cents(payment.transaction_amount) !== cents(order.total)) return new Response("ok", { status: 200 });
-      const patch = { cardStatus: String(payment.status || "pending"), cardStatusDetail: String(payment.status_detail || ""), cardPaymentId: String(payment.id), cardUpdatedAt: now };
-      if (payment.status === "approved" && order.pago !== true) {
-        patch.pago = true; patch.cardApprovedAt = now;
-        await createOrPatchDoc(env, "audit", "mp_card_" + String(payment.id), {
-          orderId, action: "mercado_pago_cartao_aprovado", paymentId: String(payment.id),
-          amount: Number(payment.transaction_amount), actor: "mercado_pago_webhook", ts: now
-        });
+    if (type === "order") {
+      const mpOrder = await mpRequest(env, "/v1/orders/" + encodeURIComponent(dataId), { method: "GET" }, env.MP_ACCESS_TOKEN_TEST);
+      const orderId = String(mpOrder.external_reference || "");
+      if (!/^[A-Za-z0-9_-]{5,80}$/.test(orderId)) return new Response("ignored", { status: 200 });
+      const snapshot = await getDocSnapshot(env, "orders", orderId);
+      if (!snapshot || snapshot.data.pag !== "Cartão online" ||
+          snapshot.data.cardProvider !== "checkout_pro_orders" ||
+          String(snapshot.data.cardCheckoutOrderId || "") !== String(mpOrder.id || "")) {
+        return new Response("ignored", { status: 200 });
       }
-      if (order.pago !== true || payment.status === "approved") await patchDoc(env, "orders", orderId, patch);
+      const result = await applyCheckoutOrderStatus(env, orderId, snapshot.data, snapshot.updateTime, mpOrder, "webhook");
+      if (result.status === "updated_elsewhere") return new Response("Retry", { status: 500 });
       return new Response("ok", { status: 200 });
     }
-    if (payment.payment_method_id !== "pix") return new Response("ignored", { status: 200 });
+
+    // Compatibilidade somente com notificações antigas de payment no Worker de teste.
+    if (type !== "payment") return new Response("ignored", { status: 200 });
+    const payment = await mpRequest(env, "/v1/payments/" + encodeURIComponent(dataId), { method: "GET" }, env.MP_ACCESS_TOKEN_TEST);
+    const orderId = String(payment.external_reference || "");
+    const order = await getDoc(env, "orders", orderId);
+    if (!order || order.pag !== "Pix" || payment.payment_method_id !== "pix") return new Response("ignored", { status: 200 });
     const attemptId = String(payment.metadata?.pix_attempt_id || "");
     if (!attemptId || order.pixAttemptId !== attemptId || cents(payment.transaction_amount) !== cents(order.total)) return new Response("ok", { status: 200 });
-    if (order.pixPaymentId && String(order.pixPaymentId) !== String(payment.id)) return new Response("ok", { status: 200 });
+    const now = new Date().toISOString();
     const patch = { pixStatus: String(payment.status || "pending"), pixPaymentId: String(payment.id), pixUpdatedAt: now };
     if (payment.status === "approved" && order.pago !== true) {
       patch.pago = true; patch.pixApprovedAt = now;
@@ -643,7 +663,7 @@ async function webhook(request, env) {
     if (order.pago !== true || payment.status === "approved") await patchDoc(env, "orders", orderId, patch);
     return new Response("ok", { status: 200 });
   } catch (error) {
-    console.error("Webhook failed", error);
+    console.error("Webhook failed", safeMpDiagnostic(error?.message || error));
     return new Response("Webhook processing failed", { status: 500 });
   }
 }
@@ -673,7 +693,7 @@ export default {
       if (url.pathname === "/create-card-payment" && request.method === "POST") return await createCardPayment(request, env);
       if (url.pathname === "/check-card-payment" && request.method === "POST") return await checkCardPayment(request, env);
       if (url.pathname === "/webhook") return await webhook(request, env);
-      if (url.pathname === "/" && request.method === "GET") return new Response("Boca Delivery Pix Worker", { status: 200 });
+      if (url.pathname === "/" && request.method === "GET") return new Response("Boca Delivery Card Checkout Worker (TEST)", { status: 200 });
       return new Response("Not found", { status: 404 });
     } catch (error) {
       console.error("Worker error", error);
