@@ -494,7 +494,8 @@ async function createCardPayment(request, env) {
         config: {
           payment_method: {
             not_allowed_types: ["pix", "ticket", "bank_transfer", "account_money", "wallet", "prepaid_card"],
-            max_installments: 6
+            max_installments: 6,
+            installments_cost: "buyer"
           }
         }
       })
