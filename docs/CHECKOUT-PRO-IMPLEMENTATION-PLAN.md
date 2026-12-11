@@ -49,9 +49,9 @@ Substituir somente o checkout de cartão online do ambiente de teste do Boca Del
 - Referência Orders API: https://www.mercadopago.com.br/developers/pt/reference/online-payments/checkout-pro-orders/overview
 
 ## Implementação na branch (não implantada)
-- Worker de teste: endpoint `/create-card-payment` agora cria uma Order via `POST /v1/orders`, com chave idempotente, total recalculado no servidor, pagador autenticado e limite de até 6 parcelas.
+- Worker de teste: endpoint `/create-card-payment` agora cria uma Order via `POST /v1/orders`, com chave idempotente, total recalculado no servidor, pagador autenticado e limite de até 6 parcelas, com custo do parcelamento atribuído ao comprador (`installments_cost: buyer`).
 - Checkout: a resposta fornece `checkout_url`; o frontend abandona o Card Payment Brick e direciona o comprador ao ambiente seguro do Mercado Pago.
-- Meios: a Order solicita excluir Pix, boleto, transferência, carteira/saldo e pré-pago, mantendo crédito e débito quando habilitados pelo Mercado Pago.
+- Meios: a Order solicita excluir Pix, boleto, transferência, carteira/saldo e pré-pago, mantendo crédito e débito quando habilitados pelo Mercado Pago; juros do parcelamento ficam a cargo do comprador (`installments_cost: buyer`).
 - Webhook: o Worker aceita `type=order` somente no ambiente `test`, valida `x-signature`, consulta `GET /v1/orders/{id}` e só confirma o pedido se a Order estiver `processed/accredited`, em BRL, com referência e valores correspondentes e pagamento por crédito/débito.
 - Estados de falha, cancelamento, expiração, estorno e chargeback não são tratados como pagamento aprovado.
 - O acompanhamento do pedido mantém a URL do checkout para retomada quando necessário.
