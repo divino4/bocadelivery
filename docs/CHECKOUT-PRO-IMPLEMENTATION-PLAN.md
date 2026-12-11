@@ -48,5 +48,18 @@ Substituir somente o checkout de cartão online do ambiente de teste do Boca Del
 - Webhooks Checkout Pro Orders: https://www.mercadopago.com.br/developers/pt/docs/checkout-pro-orders/notifications
 - Referência Orders API: https://www.mercadopago.com.br/developers/pt/reference/online-payments/checkout-pro-orders/overview
 
-## Estado inicial
-Este documento registra o plano técnico. Nenhum código de execução, secret, Worker implantado, configuração de webhook ou aplicação de produção foi alterado nesta etapa.
+## Implementação na branch (não implantada)
+- Worker de teste: endpoint `/create-card-payment` agora cria uma Order via `POST /v1/orders`, com chave idempotente, total recalculado no servidor, pagador autenticado e limite de até 6 parcelas.
+- Checkout: a resposta fornece `checkout_url`; o frontend abandona o Card Payment Brick e direciona o comprador ao ambiente seguro do Mercado Pago.
+- Meios: a Order solicita excluir Pix, boleto, transferência, carteira/saldo e pré-pago, mantendo crédito e débito quando habilitados pelo Mercado Pago.
+- Webhook: o Worker aceita `type=order` somente no ambiente `test`, valida `x-signature`, consulta `GET /v1/orders/{id}` e só confirma o pedido se a Order estiver `processed/accredited`, em BRL, com referência e valores correspondentes e pagamento por crédito/débito.
+- Estados de falha, cancelamento, expiração, estorno e chargeback não são tratados como pagamento aprovado.
+- O acompanhamento do pedido mantém a URL do checkout para retomada quando necessário.
+
+## Verificações ainda pendentes
+1. Revisão estática final e testes automatizados do Worker/frontend.
+2. Confirmar no painel Mercado Pago da aplicação de teste o evento **Order (Mercado Pago)** / tópico `orders`, URL `https://boca-delivery-card-test.valdivinomartinsdias89.workers.dev/webhook?environment=test` e segredo correspondente a `MP_WEBHOOK_SECRET_TEST`. Não alterar o webhook de produção nem o Worker Pix.
+3. Confirmar que o secret `MP_ACCESS_TOKEN_TEST` é Access Token de teste da aplicação `Boca Delivery Cartoes Teste`; não compartilhar o valor.
+4. Somente depois de revisão e autorização explícita, fazer deploy do Worker de teste e publicar preview da branch para testar um pagamento simulado.
+
+**Situação:** código alterado apenas nesta branch GitHub. Nenhum Worker foi implantado, nenhum secret foi lido ou alterado, nenhuma configuração de webhook foi modificada e nenhum pagamento foi iniciado. Pix de produção permanece fora do escopo.
