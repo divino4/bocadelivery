@@ -8,14 +8,14 @@ permissions:
 
 jobs:
   deploy-card-test:
-    if: ${{ github.ref == 'refs/heads/development/card-worker-hardening-review-2026-11-26' }}
+    if: ${{ github.ref == 'refs/heads/development/checkout-pro-card-test' }}
     runs-on: ubuntu-latest
     environment: card-test
     steps:
       - name: Checkout isolated card-test branch
         uses: actions/checkout@v4
         with:
-          ref: development/card-worker-hardening-review-2026-11-26
+          ref: development/checkout-pro-card-test
 
       - name: Verify target configuration
         run: |
