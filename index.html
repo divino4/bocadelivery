@@ -203,7 +203,7 @@ async createPixPayment(orderId,email){
     async registerClient(name,email,password){
       const cleanEmail=String(email||'').trim().toLowerCase();
       if(String(name||'').trim().length<2)throw new Error('Informe seu nome completo.');
-      if(!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(cleanEmail))throw new Error('Informe um e-mail válido.');
+      if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail))throw new Error('Informe um e-mail válido.');
       if(String(password||'').length<8)throw new Error('A senha precisa ter pelo menos 8 caracteres.');
       const credential=A.EmailAuthProvider.credential(cleanEmail,password);
       let user=au.currentUser;
