@@ -4,5 +4,9 @@
   "main": "dev-worker/boca-delivery-card-test.js",
   "compatibility_date": "2026-11-16",
   "workers_dev": true,
-  "preview_urls": true
+  "preview_urls": true,
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  }
 }
