@@ -438,7 +438,7 @@ async function createCardPayment(request, env) {
   const orderId = String(input.orderId || "").trim();
   const email = String(input.email || "").trim().toLowerCase();
   if (!/^[A-Za-z0-9_-]{5,80}$/.test(orderId)) return json({ error: "Identificador do pedido inválido." }, 400);
-  if (email.length > 254 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) return json({ error: "Informe um e-mail válido." }, 400);
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: "Informe um e-mail válido." }, 400);
   if (!env.MP_ACCESS_TOKEN_TEST) return json({ error: "Credencial de teste do Mercado Pago não configurada." }, 503);
   const identity = await verifyFirebaseIdToken(request, env);
   if (!identity) return json({ error: "Autenticação necessária. Atualize sua sessão e tente novamente." }, 401);
